@@ -27,6 +27,22 @@ import kotlin.to
  **/
 class SyncWorkManager(val context: Context) {
 
+    /** 手动同步持有整轮编排锁，直到子任务结果和成功时间都已处理。 */
+    suspend fun <T> withSyncRound(block: suspend () -> T): T =
+        SyncExecutionGate.withCoordinatorLock(block)
+
+    /**
+     * 使用 WorkManager 官方接口清理已结束且无未完成依赖的任务。
+     * 与自动、手动整轮同步互斥，防止刚完成的子任务在编排器读取结果前被删掉。
+     * 不取消排队或运行中的任务，不直接删除数据库文件。
+     */
+    suspend fun pruneFinishedWork() = SyncExecutionGate.withCoordinatorLock {
+        SyncExecutionGate.withDataLock {
+            WorkManager.getInstance(context).pruneWork().await()
+            Unit
+        }
+    }
+
     /**
      * 启动唯一 Worker，返回其唯一工作名的状态流；重复请求观察 KEEP 保留的任务。
      * 每种 Worker 使用独立的唯一工作名，避免不同任务之间互相清理 WorkSpec。

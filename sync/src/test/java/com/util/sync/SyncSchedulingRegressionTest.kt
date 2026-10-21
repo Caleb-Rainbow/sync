@@ -104,6 +104,76 @@ class SyncSchedulingRegressionTest {
         manager.getWorkInfoByIdFlow(id).first { it != null && it.state.isFinished }
     )
 
+    @Test fun `pruning removes terminal history but keeps running and queued requests`() = runBlocking {
+        withTimeout(15_000) {
+            val completed = OneTimeWorkRequestBuilder<SuccessfulWorker>().build()
+            manager.enqueue(completed).await()
+            terminal(completed.id)
+            val cancelled = OneTimeWorkRequestBuilder<SuccessfulWorker>()
+                .setInitialDelay(1, java.util.concurrent.TimeUnit.DAYS).build()
+            manager.enqueue(cancelled).await()
+            manager.cancelWorkById(cancelled.id).await()
+            terminal(cancelled.id)
+            val queued = OneTimeWorkRequestBuilder<SuccessfulWorker>()
+                .setInitialDelay(1, java.util.concurrent.TimeUnit.DAYS).build()
+            manager.enqueue(queued).await()
+            val running = OneTimeWorkRequestBuilder<BlockingWorker>().build()
+            manager.enqueue(running).await()
+            state.started.await()
+
+            SyncWorkManager(context).pruneFinishedWork()
+
+            assertNull(manager.getWorkInfoByIdFlow(completed.id).first())
+            assertNull(manager.getWorkInfoByIdFlow(cancelled.id).first())
+            assertEquals(WorkInfo.State.ENQUEUED, manager.getWorkInfoByIdFlow(queued.id).first()?.state)
+            assertEquals(WorkInfo.State.RUNNING, manager.getWorkInfoByIdFlow(running.id).first()?.state)
+            state.release.complete(Unit)
+            assertEquals(WorkInfo.State.SUCCEEDED, terminal(running.id).state)
+        }
+    }
+
+    @Test fun `pruning waits for manual round to consume completed worker results`() = runBlocking {
+        withTimeout(15_000) {
+            val scheduler = SyncWorkManager(context)
+            val resultReady = CompletableDeferred<UUID>()
+            val releaseRound = CompletableDeferred<Unit>()
+            val round = launch {
+                scheduler.withSyncRound {
+                    val request = OneTimeWorkRequestBuilder<SuccessfulWorker>().build()
+                    manager.enqueue(request).await()
+                    terminal(request.id)
+                    resultReady.complete(request.id)
+                    releaseRound.await()
+                }
+            }
+            val id = resultReady.await()
+            val cleanup = async(start = CoroutineStart.UNDISPATCHED) { scheduler.pruneFinishedWork() }
+            assertFalse(cleanup.isCompleted)
+            assertEquals(WorkInfo.State.SUCCEEDED, manager.getWorkInfoByIdFlow(id).first()?.state)
+            releaseRound.complete(Unit)
+            round.join()
+            cleanup.await()
+            assertNull(manager.getWorkInfoByIdFlow(id).first())
+        }
+    }
+
+    @Test fun `pruning waits for automatic coordinator to finish its child sequence`() = runBlocking {
+        withTimeout(15_000) {
+            settings.tasks = listOf(Task(BlockingWorker::class), Task(SuccessfulWorker::class))
+            val coordinator = OneTimeWorkRequestBuilder<SyncCoordinatorWorker>().build()
+            manager.enqueue(coordinator).await()
+            state.started.await()
+            val cleanup = async(start = CoroutineStart.UNDISPATCHED) {
+                SyncWorkManager(context).pruneFinishedWork()
+            }
+            assertFalse(cleanup.isCompleted)
+            state.release.complete(Unit)
+            cleanup.await()
+            assertEquals(1, state.successfulRuns.get())
+            assertEquals(1, settings.saves.get())
+        }
+    }
+
     @Test fun `KEEP repeat observes retained request through completion`() = runBlocking {
         withTimeout(15_000) {
             val scheduler = SyncWorkManager(context)
