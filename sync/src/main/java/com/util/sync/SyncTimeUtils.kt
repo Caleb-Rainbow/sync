@@ -48,21 +48,14 @@ object SyncTimeUtils {
      * @return 解析得到的 epoch 毫秒；格式不合法时返回 null
      */
     fun parseUpdateTime(time: String): Long? {
-        // 先尝试带毫秒格式，再尝试不带毫秒格式，均按设备本地时区解析
+        // 正常的秒精度记录不要先抛一次解析异常；大批量比较时异常栈成本很高。
         return try {
-            java.time.LocalDateTime.parse(time, PARSE_FORMATTER_WITH_MS)
+            java.time.LocalDateTime.parse(time, if ('.' in time) PARSE_FORMATTER_WITH_MS else STANDARD_FORMATTER)
                 .atZone(ZoneId.systemDefault())
                 .toInstant()
                 .toEpochMilli()
         } catch (_: Exception) {
-            try {
-                java.time.LocalDateTime.parse(time, STANDARD_FORMATTER)
-                    .atZone(ZoneId.systemDefault())
-                    .toInstant()
-                    .toEpochMilli()
-            } catch (_: Exception) {
-                null
-            }
+            null
         }
     }
 

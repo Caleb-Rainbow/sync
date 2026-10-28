@@ -153,7 +153,11 @@ abstract class BaseCompareWork<T : SyncableEntity, R : SyncRepository<T>>(
             }
             libLogI("────────────────────────────────────────────────────────")
 
-            return@withContext if (isOverwriteMode) {
+            @Suppress("UNCHECKED_CAST")
+            val durable = repository as? DurableSyncRepository<T>
+            return@withContext if (durable != null) {
+                executeDurableMode(durable, startTime, lastSyncTime, syncOption, isOverwriteMode)
+            } else if (isOverwriteMode) {
                 executeOverwriteMode(startTime, syncOption)
             } else if (syncMode == 1) {
                 executeBatchMode(startTime, sessionId, lastSyncTime, syncOption)
@@ -161,6 +165,47 @@ abstract class BaseCompareWork<T : SyncableEntity, R : SyncRepository<T>>(
                 executeIdQueryMode(startTime, lastSyncTime, syncOption)
             }
         }
+    }
+
+    private suspend fun executeDurableMode(
+        durable: DurableSyncRepository<T>, startTime: Long, since: String,
+        option: SyncOption, overwrite: Boolean,
+    ): Result {
+        val failures = mutableListOf<String>()
+        return try {
+            val runner = DurableSyncRunner(
+                durable,
+                prepareUpload = { original ->
+                    val itemFailures = mutableListOf<String>()
+                    val updated = handleLocalDataForUpload(original, itemFailures,
+                        onLocalUpdate = { error("持久同步不支持额外本地回调") },
+                        onRemoteUpdate = { error("持久同步不支持额外远程回调") })
+                    check(updated != null && itemFailures.isEmpty()) {
+                        "ID:${original.id} 上传预处理未完成，保留待传记录：${itemFailures.joinToString()}"
+                    }
+                    updated
+                },
+                prepareDownload = { original ->
+                    val itemFailures = mutableListOf<String>()
+                    val updated = handleRemoteDataForDownload(original, itemFailures,
+                        onLocalUpdate = { error("持久同步不支持额外本地回调") },
+                        onRemoteUpdate = { error("持久同步不支持额外远程回调") })
+                    check(updated != null && itemFailures.isEmpty()) { "ID:${original.id} 下载预处理未完成" }
+                    updated
+                },
+                afterConfirmed = { original, updated ->
+                    val oldPath = original.getPhotoPath()
+                    if (syncConfig.isDeleteLocalFile && !oldPath.isNullOrEmpty() && oldPath != updated.getPhotoPath() &&
+                        !oldPath.startsWith("http", true)) {
+                        runCatching { File(oldPath).delete() }
+                    }
+                },
+                progress = { libLogI("[持久分页同步] $it") },
+            )
+            runner.run(option, overwrite, since, formatTimestamp(startTime), syncConfig.uploadBatchSize)
+            Result.success(createSuccessData("${syncOptionName}分页同步完成，耗时${System.currentTimeMillis() - startTime}ms"))
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { handleSyncException(e, startTime, failures) }
     }
 
     /**
