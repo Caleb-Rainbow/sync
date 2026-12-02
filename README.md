@@ -98,7 +98,7 @@ SyncMoudle 是一个功能强大且灵活的 Android 数据同步库，旨在简
 | Paging | 3.3.6 | 分页加载 |
 | Jetpack Compose | 2026.01.00 | UI 框架 |
 | Yitter IDGenerator | 1.0.6 | 分布式 ID 生成 |
-| Ktor-Network | 1.0.2 | 网络请求库 |
+| Ktor-Network | V2026.12.02.01 | 网络请求库 |
 
 ### 最低系统要求
 
@@ -488,7 +488,7 @@ val description = syncOption.description // "设备单向上传"
 
 ```kotlin
 dependencies {
-    implementation("com.github.Caleb-Rainbow:sync:2026.09.24.01")
+    implementation("com.github.Caleb-Rainbow:sync:2026.12.02.01")
 }
 ```
 
@@ -1554,12 +1554,13 @@ override var batchSize: Int = 100 // 设置合适的批量大小
 
 ## 版本信息
 
-### 当前版本：2026.09.24.01
+### 当前版本：2026.12.02.01
 
 ### 版本历史
 
 | 版本 | 日期 | 说明 |
 |------|------|------|
+| 2026.12.02.01 | 2026-12-02 | 升级 Ktor-Network 至 V2026.12.02.01，新增持久待传队列、有界分页同步和同步任务历史清理 |
 | 2026.09.24.01 | 2026-09-24 | 移除停用任务冻结游标逻辑（删除 SyncCursorGuard）：停用/跳过/轮内选项变化不再阻止推进 syncDataTime，避免停用期间其他任务每轮重复处理旧数据；仅保留轮内账号/设备号变化不推进保护；KEY_SYNC_SKIPPED 保留为宿主 UI 状态标记 |
 | 2026.09.17.01 | 2026-09-17 | 加固同步事务回写（localUpsertAfterUpload/localReplaceAll）、KEEP 重复入队观察、取消传播与时间游标保护；上传附件删除条件收紧 |
 | 2026.07.10.01 | 2026-07-10 | 新增「覆盖本地」模式（serverDownloadModeInt）；SyncRepository 新增 localDeleteAll/localDeleteAllExcept；SyncConfigProvider 新增 uploadBatchSize/syncMode/lastSyncAttemptTime；saveSuccessfulSyncTime 线程安全（CAS 单调递增） |
@@ -1578,7 +1579,7 @@ override var batchSize: Int = 100 // 设置合适的批量大小
 | Paging | 3.3.6 |
 | Jetpack Compose | 2026.01.00 |
 | Yitter IDGenerator | 1.0.6 |
-| Ktor-Network | 1.0.2 |
+| Ktor-Network | V2026.12.02.01 |
 
 ### 系统要求
 
