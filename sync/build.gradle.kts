@@ -59,7 +59,7 @@ publishing {
         create<MavenPublication>("release") {
             groupId = "com.github.Caleb-Rainbow"
             artifactId = "sync"
-            version = "2026.12.02.01"
+            version = "2026.12.11.01"
 
             afterEvaluate {
                 from(components["release"])

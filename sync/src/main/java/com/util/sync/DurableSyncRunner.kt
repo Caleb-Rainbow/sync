@@ -3,7 +3,9 @@ package com.util.sync
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-/** 每次只保留一页。明确失败即停止，已确认页不依赖整轮游标，也不在下轮重做。 */
+data class DurableUploadResult(val confirmed: Long = 0, val missingAttachments: Long = 0)
+
+/** 每次只保留一页。已确认页不依赖整轮游标，也不在下轮重做。 */
 class DurableSyncRunner<T : SyncableEntity>(
     private val repository: DurableSyncRepository<T>,
     private val prepareUpload: suspend (T) -> T,
@@ -11,7 +13,7 @@ class DurableSyncRunner<T : SyncableEntity>(
     private val afterConfirmed: suspend (T, T) -> Unit = { _, _ -> },
     private val progress: (String) -> Unit = {},
 ) {
-    suspend fun run(option: SyncOption, overwrite: Boolean, since: String, startedAt: String, requestedPageSize: Int) {
+    suspend fun run(option: SyncOption, overwrite: Boolean, since: String, startedAt: String, requestedPageSize: Int): DurableUploadResult {
         val limit = requestedPageSize.coerceIn(1, 500)
         val scope = repository.beginSyncScope(option)
         suspend fun checkScope() {
@@ -82,13 +84,23 @@ class DurableSyncRunner<T : SyncableEntity>(
             repository.saveDownloadTime(scope, if (unparseableRemoteTime) downloadSince
                 else newestRemoteTime?.let { minOf(it,startedAt) } ?: downloadSince)
         }
-        if (option != SyncOption.DEVICE_UPLOAD && option != SyncOption.TWO_WAY_SYNC) return
+        if (option != SyncOption.DEVICE_UPLOAD && option != SyncOption.TWO_WAY_SYNC) return DurableUploadResult()
         var total = 0L
-        // 有持续写入时也必须结束本轮；未处理条目始终留在持久队列，不推进成功状态。
-        repeat(10_000) {
+        var missingAttachments = 0L
+        var uploadedPages = 0
+        var pastMissingAttachments: PendingSyncCursor? = null
+        // 限制持续写入时的传输量。仅含缺图记录的页不占额度，避免旧记录长期挡在队首。
+        while (uploadedPages < 10_000) {
             checkScope()
-            val page = repository.pendingPage(scope, limit)
-            if (page.isEmpty()) { progress("待传队列已清空，本轮确认 $total 条"); return }
+            val cursor = pastMissingAttachments
+            val page = if (cursor == null) repository.pendingPage(scope, limit)
+                else checkNotNull(repository.pendingPageAfter(scope, limit, cursor)) {
+                    "有 $missingAttachments 条记录缺少照片，仍在待传队列"
+                }
+            if (page.isEmpty()) {
+                progress("本轮确认 $total 条，缺照片留待处理 $missingAttachments 条")
+                return DurableUploadResult(total, missingAttachments)
+            }
             val preparationErrors = mutableListOf<String>()
             val confirmations = page.mapNotNull { item ->
                 currentCoroutineContext().ensureActive()
@@ -96,26 +108,36 @@ class DurableSyncRunner<T : SyncableEntity>(
                     val uploaded = prepareUpload(item.value)
                     require(uploaded.id == item.value.id) { "上传处理不能改变 ID" }
                     SyncConfirmation(item, uploaded)
+                } catch (e: MissingSyncAttachmentException) {
+                    missingAttachments++
+                    if (missingAttachments <= 10) progress("ID:${item.value.id} ${e.message}，仍在待传队列")
+                    null
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (e: Exception) {
                     if (preparationErrors.size < 10) preparationErrors.add("ID:${item.value.id} ${e.message}")
                     null
                 }
             }
-            check(confirmations.isNotEmpty()) { preparationErrors.joinToString("; ") }
-            checkScope()
-            val result = repository.sendPendingPage(scope, confirmations.map { it.uploaded })
-            check(!result.isError()) { "批次上传失败，保留 ${page.size} 条待传记录：${result.message}" }
-            checkScope()
-            val confirmed = repository.confirmUploaded(scope, confirmations)
-            // 附件仅在服务端确认且本地原子确认之后清理。
-            confirmations.filter { it.original.value.id in confirmed }.forEach {
-                afterConfirmed(it.original.value, it.uploaded)
+            if (confirmations.isNotEmpty()) {
+                checkScope()
+                val result = repository.sendPendingPage(scope, confirmations.map { it.uploaded })
+                check(!result.isError()) { "批次上传失败，保留 ${page.size} 条待传记录：${result.message}" }
+                checkScope()
+                val confirmed = repository.confirmUploaded(scope, confirmations)
+                // 附件仅在服务端确认且本地原子确认之后清理。
+                confirmations.filter { it.original.value.id in confirmed }.forEach {
+                    afterConfirmed(it.original.value, it.uploaded)
+                }
+                total += confirmed.size
+                uploadedPages++
+                progress("已确认 $total 条，本页 ${confirmed.size}/${page.size}，上限 $limit")
+                check(confirmed.size == confirmations.size) { "上传期间本地数据已变化，新版本仍在待传队列" }
             }
-            total += confirmed.size
-            progress("已确认 $total 条，本页 ${confirmed.size}/${page.size}，上限 $limit")
-            check(confirmed.size == confirmations.size) { "上传期间本地数据已变化，新版本仍在待传队列" }
             check(preparationErrors.isEmpty()) { "部分附件未准备完成，失败记录仍在待传队列：${preparationErrors.joinToString("; ")}" }
+            if (missingAttachments > 0) {
+                val last = page.last()
+                pastMissingAttachments = PendingSyncCursor(last.revision, last.value.id)
+            }
         }
         error("本轮持续存在新写入，剩余记录保留在待传队列，等待下一轮")
     }

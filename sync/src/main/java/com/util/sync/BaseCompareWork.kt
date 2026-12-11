@@ -202,8 +202,13 @@ abstract class BaseCompareWork<T : SyncableEntity, R : SyncRepository<T>>(
                 },
                 progress = { libLogI("[持久分页同步] $it") },
             )
-            runner.run(option, overwrite, since, formatTimestamp(startTime), syncConfig.uploadBatchSize)
-            Result.success(createSuccessData("${syncOptionName}分页同步完成，耗时${System.currentTimeMillis() - startTime}ms"))
+            val outcome = runner.run(option, overwrite, since, formatTimestamp(startTime), syncConfig.uploadBatchSize)
+            val message = if (outcome.missingAttachments > 0) {
+                "${syncOptionName}已同步 ${outcome.confirmed} 条，${outcome.missingAttachments} 条缺照片，留待处理"
+            } else {
+                "${syncOptionName}分页同步完成，耗时${System.currentTimeMillis() - startTime}ms"
+            }
+            Result.success(createSuccessData(message))
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { handleSyncException(e, startTime, failures) }
     }

@@ -488,7 +488,7 @@ val description = syncOption.description // "设备单向上传"
 
 ```kotlin
 dependencies {
-    implementation("com.github.Caleb-Rainbow:sync:2026.12.02.01")
+    implementation("com.github.Caleb-Rainbow:sync:2026.12.11.01")
 }
 ```
 
@@ -1554,12 +1554,13 @@ override var batchSize: Int = 100 // 设置合适的批量大小
 
 ## 版本信息
 
-### 当前版本：2026.12.02.01
+### 当前版本：2026.12.11.01
 
 ### 版本历史
 
 | 版本 | 日期 | 说明 |
 |------|------|------|
+| 2026.12.11.01 | 2026-12-11 | 持久队列跳过缺附件的记录并继续分页，保留缺件记录供下轮重试 |
 | 2026.12.02.01 | 2026-12-02 | 升级 Ktor-Network 至 V2026.12.02.01，新增持久待传队列、有界分页同步和同步任务历史清理 |
 | 2026.09.24.01 | 2026-09-24 | 移除停用任务冻结游标逻辑（删除 SyncCursorGuard）：停用/跳过/轮内选项变化不再阻止推进 syncDataTime，避免停用期间其他任务每轮重复处理旧数据；仅保留轮内账号/设备号变化不推进保护；KEY_SYNC_SKIPPED 保留为宿主 UI 状态标记 |
 | 2026.09.17.01 | 2026-09-17 | 加固同步事务回写（localUpsertAfterUpload/localReplaceAll）、KEEP 重复入队观察、取消传播与时间游标保护；上传附件删除条件收紧 |

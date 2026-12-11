@@ -29,6 +29,10 @@ class DurableSyncRunnerTest {
         override suspend fun beginSyncScope(option: SyncOption) = scope
         override fun isSyncScopeCurrent(scope: String) = scope == this.scope
         override suspend fun pendingPage(scope: String, limit: Int) = rows.values.filter { it.pending }.take(limit).also { maxPage = maxOf(maxPage, it.size) }
+        override suspend fun pendingPageAfter(scope: String, limit: Int, cursor: PendingSyncCursor) =
+            rows.values.filter { it.pending &&
+                (it.revision > cursor.revision || it.revision == cursor.revision && it.value.id > cursor.recordId) }
+                .sortedWith(compareBy({ it.revision }, { it.value.id })).take(limit)
         override suspend fun currentSyncItem(id: Long) = rows[id]
         override suspend fun confirmUploaded(scope: String, items: List<SyncConfirmation<Row>>): Set<Long> {
             val result = mutableSetOf<Long>()
@@ -121,6 +125,21 @@ class DurableSyncRunnerTest {
         assertTrue(repo.rows.getValue(1).pending); assertFalse(repo.rows.getValue(2).pending)
         run(repo); assertEquals(setOf(1L, 2L), repo.received.map { it.id }.toSet())
         assertEquals(1, repo.received.count { it.id == 2L })
+    }
+    @Test fun missingAttachmentsDoNotBlockEvenWhenTheEntireFirstPageIsMissing() = runBlocking {
+        val repo = Repo()
+        (1L..302L).forEach { repo.write(Row(it)) }
+        val missingIds = (1L..150L).toSet() + 155L
+        val outcome = run(repo, prepare = {
+            if (it.id in missingIds) throw MissingSyncAttachmentException("missing image")
+            it
+        })
+        assertEquals(DurableUploadResult(151, 151), outcome)
+        assertEquals(((151L..302L).toSet() - 155L), repo.received.map { it.id }.toSet())
+        assertEquals(missingIds, repo.rows.values.filter { it.pending }.map { it.value.id }.toSet())
+        assertEquals(DurableUploadResult(151), run(repo))
+        assertEquals(302, repo.received.size)
+        assertTrue(repo.rows.values.none { it.pending })
     }
     @Test fun bidirectionalDownloadKeepsConflictRulesAndRequeuesStaleServerCopy() = runBlocking {
         val repo = Repo(); repo.write(Row(1)); repo.write(Row(2))
